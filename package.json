@@ -1,0 +1,60 @@
+{
+  "name": "redthread",
+  "version": "0.1.0",
+  "description": "Apply plain text edits to HTML as tracked changes without breaking the markup.",
+  "keywords": [
+    "redline",
+    "redlining",
+    "track-changes",
+    "html",
+    "ins",
+    "del",
+    "contract",
+    "review",
+    "llm"
+  ],
+  "license": "MIT",
+  "author": "Igor Geshoski",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Igor-G/redthread.git"
+  },
+  "bugs": "https://github.com/Igor-G/redthread/issues",
+  "homepage": "https://github.com/Igor-G/redthread#readme",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsup src/index.ts --format esm,cjs --dts --clean",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "tsup": "^8.5.1",
+    "typescript": "^5.9.3",
+    "vitest": "^2.1.9"
+  }
+}
