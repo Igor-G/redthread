@@ -1,6 +1,6 @@
 {
   "name": "redthread",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "AI-powered redlining: turn LLM document reviews into Word-style tracked changes in HTML. Works with any model.",
   "keywords": [
     "redline",
@@ -41,7 +41,8 @@
         "types": "./dist/index.d.cts",
         "default": "./dist/index.cjs"
       }
-    }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist"
