@@ -12,10 +12,64 @@ LLM reviews work in sentences: "change this sentence to that one". Lawyers and e
 
 The engine underneath has no runtime dependencies, works on plain HTML strings (Node, Deno, browsers, workers), never rewrites the parts of the document it doesn't change, and runs without a model too.
 
+## What it's for
+
+redthread is for products where a machine, usually an LLM, reviews a document and a person needs to see and decide on the result as tracked changes:
+
+- **Contract review and negotiation**: run a playbook ("we represent the buyer, cap liability, net 30 payment terms") over an incoming contract and hand the lawyer a redline instead of a list of comments
+- **CLM and legal ops platforms**: produce changes that export to Word as real tracked changes (`toInsDel`), so the other side sees a normal redline
+- **Policy, compliance and editorial review**: house style, regulatory wording, plain language rewrites, anything where the reviewer proposes new wording sentence by sentence
+- **Existing LLM review pipelines**: if your system already produces "find this sentence, replace with that one" suggestions, `applyRedlines` turns them into a redline without changing your prompts
+- **Human in the loop**: every change carries an id, so your UI can accept or reject changes one at a time
+
+It works on HTML. For Word files, convert DOCX to HTML first (for example with mammoth) and back with an HTML to DOCX converter. It isn't meant for comparing two finished versions of a document: if you already have both versions, a plain diff library does that job without a model.
+
+## Why an LLM?
+
+Turning a review into a redline looks like string replacement. In practice three parts of it need a model, and the rest must not have one.
+
+**Deciding what to change takes judgment.** Spotting a one-sided indemnity, a vague deadline or a clause that breaks your playbook isn't something rules or regular expressions can do. That's the review step, and it's where the model earns its place.
+
+**Models don't quote reliably.** Ask an LLM to quote a sentence and it will often paraphrase it, fix a typo, change the quotes, or drop a word. Exact matching then fails and the suggestion is lost without anyone noticing. redthread first searches deterministically, and only when that fails asks the model to point at the real text among a few close candidates. It then checks the answer exists in the document.
+
+**Formatting needs to be understood, not copied.** When "The **Seller** shall" becomes "The **Vendor** will", which new word should be bold? When a change crosses a link or a paragraph break, where does each new word go? A diff can't tell, because it doesn't know which new words correspond to which old ones. A model can, and redthread checks that its answer only reuses tags that were already there.
+
+Everything else is deterministic on purpose: finding text, diffing words, splicing HTML and validating model answers must be exact and repeatable. The model makes the judgment calls, the code does the bookkeeping.
+
+## Which model?
+
+Small, fast models work well with redthread.
+
+- **Anchoring and formatting** are small, narrow tasks: a few passages or HTML pieces in, a short structured answer out, and the code checks it. Fast models such as Claude Haiku, Gemini Flash, GPT mini models or a local 7B to 8B model do these well, cheaply and with low latency.
+- **Reviewing** depends on what you ask for. Small models handle routine checks well: typos, inconsistent defined terms, missing dates and amounts, house style. Nuanced legal judgment, like weighing liability caps against a playbook, benefits from a larger model.
+- **Mixing is easy**: requests carry a `task` field, so you can send `review` to a larger model and everything else to a small one (see [Different models for different tasks](#different-models-for-different-tasks)).
+
+Because every answer is checked before use, a mistake from a small model costs you a fallback to the deterministic path, never a broken document.
+
 ## Install
+
+From npm:
 
 ```sh
 npm install redthread
+```
+
+Straight from GitHub, no npm release needed. The package builds itself on install:
+
+```sh
+npm install github:Igor-G/redthread
+# pin a tag, branch or commit
+npm install github:Igor-G/redthread#<tag-or-commit>
+```
+
+The same works with `pnpm add github:Igor-G/redthread` and `yarn add redthread@github:Igor-G/redthread`.
+
+For offline or private setups, build a tarball once and install it anywhere:
+
+```sh
+git clone https://github.com/Igor-G/redthread.git
+cd redthread && npm install && npm pack   # creates redthread-<version>.tgz
+npm install /path/to/redthread-<version>.tgz
 ```
 
 ## Quick start
