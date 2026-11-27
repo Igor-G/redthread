@@ -1,61 +1,147 @@
-import { describe, expect, it, vi } from 'vitest';
-import { applyRedlines, applyRedlinesSync, listRedlines, type SplitRequest } from '../src';
+import { describe, expect, it } from 'vitest';
+import { applyRedlinesSync, listRedlines } from '../src';
 
 const del = (id: string, inner: string) => `<span data-redline-del="${id}">${inner}</span>`;
 const ins = (id: string, inner: string) => `<span data-redline-ins="${id}">${inner}</span>`;
 
-describe('applyRedlinesSync', () => {
-  it('wraps a plain match', () => {
-    const { html, applied, skipped } = applyRedlinesSync('<p>Payment is due in 30 days.</p>', [
-      { id: '1', find: 'in 30 days', replace: 'within 15 days' },
+describe('word level changes', () => {
+  it('marks only the words that change', () => {
+    const { html, applied } = applyRedlinesSync('<p>Payment is due in 30 days.</p>', [
+      { id: '1', find: 'Payment is due in 30 days.', replace: 'Payment is due within 15 days.' },
     ]);
-    expect(html).toBe(`<p>Payment is due ${del('1', 'in 30 days')}${ins('1', 'within 15 days')}.</p>`);
-    expect(applied).toEqual([{ id: '1', start: 18, end: 28 }]);
-    expect(skipped).toEqual([]);
+    expect(html).toBe(`<p>Payment is due ${del('1', 'in 30')}${ins('1', 'within 15')} days.</p>`);
+    expect(applied).toEqual([
+      { id: '1', start: 3, end: 29, matched: 'Payment is due in 30 days.', changes: 1 },
+    ]);
   });
 
-  it('keeps inline formatting inside the deletion', () => {
-    const { html } = applyRedlinesSync('<p>The <b>Buyer</b> shall pay</p>', [
-      { id: 'a', find: 'Buyer shall pay', replace: 'Customer pays' },
-    ]);
-    expect(html).toBe(`<p>The ${del('a', '<b>Buyer</b> shall pay')}${ins('a', 'Customer pays')}</p>`);
-  });
-
-  it('splits around block boundaries and inserts after the first piece', () => {
-    const { html } = applyRedlinesSync('<p>The Buyer</p><p>shall pay</p>', [
-      { id: 'x', find: 'Buyer shall pay', replace: 'Customer pays' },
-    ]);
+  it('handles insertions, replacements and deletions in one sentence', () => {
+    const { html } = applyRedlinesSync(
+      '<p>The <b>Buyer</b> shall pay the price within thirty (30) days of the invoice date.</p>',
+      [
+        {
+          id: 'p',
+          find: 'The Buyer shall pay the price within thirty (30) days of the invoice date.',
+          replace: 'The Buyer shall pay the undisputed price within fifteen (15) days of receipt of the invoice.',
+        },
+      ],
+    );
     expect(html).toBe(
-      `<p>The ${del('x', 'Buyer')}${ins('x', 'Customer pays')}</p><p>${del('x', 'shall pay')}</p>`,
+      `<p>The <b>Buyer</b> shall pay the ${ins('p', 'undisputed ')}price within ` +
+        `${del('p', 'thirty')}${ins('p', 'fifteen')} (${del('p', '30')}${ins('p', '15')}) days of ` +
+        `${ins('p', 'receipt of ')}the invoice${del('p', ' date')}.</p>`,
     );
   });
 
-  it('marks deletions without an insertion span', () => {
+  it('keeps the formatting of a changed word', () => {
+    const { html } = applyRedlinesSync('<p>The <b>Seller</b> may terminate.</p>', [
+      { id: 's', find: 'The Seller may terminate.', replace: 'The Supplier may terminate.' },
+    ]);
+    expect(html).toBe(`<p>The <b>${del('s', 'Seller')}${ins('s', 'Supplier')}</b> may terminate.</p>`);
+  });
+
+  it('adds text at the end of a sentence', () => {
+    const { html } = applyRedlinesSync('<p>The Seller may terminate.</p>', [
+      { id: 'a', find: 'The Seller may terminate.', replace: 'The Seller may terminate at any time.' },
+    ]);
+    expect(html).toBe(`<p>The Seller may terminate${ins('a', ' at any time')}.</p>`);
+  });
+
+  it('removes words', () => {
     const { html } = applyRedlinesSync('<p>Fees are final, without exception.</p>', [
-      { id: 'd', find: ', without exception', replace: '' },
+      { id: 'd', find: 'Fees are final, without exception.', replace: 'Fees are final.' },
     ]);
     expect(html).toBe(`<p>Fees are final${del('d', ', without exception')}.</p>`);
     expect(listRedlines(html)).toEqual([{ id: 'd', deleted: ', without exception', inserted: '' }]);
   });
 
+  it('shows heavy rewrites as one change', () => {
+    const { html, applied } = applyRedlinesSync('<p>Seller may end it.</p>', [
+      { id: 'r', find: 'Seller may end it.', replace: 'Either party may terminate this Agreement.' },
+    ]);
+    expect(html).toBe(
+      `<p>${del('r', 'Seller may end it.')}${ins('r', 'Either party may terminate this Agreement.')}</p>`,
+    );
+    expect(applied[0].changes).toBe(1);
+  });
+
+  it('respects rewriteThreshold', () => {
+    const { applied } = applyRedlinesSync(
+      '<p>Seller may end it.</p>',
+      [{ id: 'r', find: 'Seller may end it.', replace: 'Either party may terminate this Agreement.' }],
+      { rewriteThreshold: 1 },
+    );
+    expect(applied[0].changes).toBeGreaterThan(1);
+  });
+
+  it('does not mark quote style differences as changes', () => {
+    const { html } = applyRedlinesSync('<p>Buyer\u2019s premises</p>', [
+      { id: 'q', find: "Buyer's premises", replace: "Buyer's main premises" },
+    ]);
+    expect(html).toBe(`<p>Buyer\u2019s ${ins('q', 'main ')}premises</p>`);
+  });
+
+  it('skips edits where only whitespace differs', () => {
+    const { skipped } = applyRedlinesSync('<p>The  Seller\nmay terminate.</p>', [
+      { id: 'w', find: 'The Seller may terminate.', replace: 'The Seller  may terminate. ' },
+    ]);
+    expect(skipped).toEqual([{ id: 'w', reason: 'unchanged' }]);
+  });
+});
+
+describe('sentence granularity', () => {
+  const opts = { granularity: 'sentence' as const };
+
+  it('wraps the whole match', () => {
+    const { html } = applyRedlinesSync(
+      '<p>Payment is due in 30 days.</p>',
+      [{ id: '1', find: 'in 30 days', replace: 'within 15 days' }],
+      opts,
+    );
+    expect(html).toBe(`<p>Payment is due ${del('1', 'in 30 days')}${ins('1', 'within 15 days')}.</p>`);
+  });
+
+  it('keeps inline formatting inside the deletion', () => {
+    const { html } = applyRedlinesSync(
+      '<p>The <b>Buyer</b> shall pay</p>',
+      [{ id: 'a', find: 'Buyer shall pay', replace: 'Customer pays' }],
+      opts,
+    );
+    expect(html).toBe(`<p>The ${del('a', '<b>Buyer</b> shall pay')}${ins('a', 'Customer pays')}</p>`);
+  });
+
+  it('splits around block boundaries and inserts after the first piece', () => {
+    const { html } = applyRedlinesSync(
+      '<p>The Buyer</p><p>shall pay</p>',
+      [{ id: 'x', find: 'Buyer shall pay', replace: 'Customer pays' }],
+      opts,
+    );
+    expect(html).toBe(
+      `<p>The ${del('x', 'Buyer')}${ins('x', 'Customer pays')}</p><p>${del('x', 'shall pay')}</p>`,
+    );
+  });
+});
+
+describe('safety and bookkeeping', () => {
   it('escapes the replacement text', () => {
     const { html } = applyRedlinesSync('<p>Price: TBD</p>', [
-      { id: 'p', find: 'TBD', replace: '<img src=x onerror=alert(1)> & more' },
+      { id: 'p', find: 'Price: TBD', replace: 'Price: <img src=x onerror=alert(1)> & more' },
     ]);
-    expect(html).toContain(ins('p', '&lt;img src=x onerror=alert(1)&gt; &amp; more'));
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt; &amp; more');
     expect(html).not.toContain('<img');
   });
 
   it('keeps dollar signs in the replacement literal', () => {
     const { html } = applyRedlinesSync('<p>Fee: TBD</p>', [
-      { id: 'f', find: 'TBD', replace: "$100, $$ and $' and $&" },
+      { id: 'f', find: 'Fee: TBD', replace: "Fee: $100, $$ and $' and $&" },
     ]);
-    expect(html).toContain(ins('f', '$100, $$ and $&#39; and $&amp;'));
+    expect(html).toContain('$100, $$ and $&#39; and $&amp;');
   });
 
   it('leaves the rest of the document untouched', () => {
-    const source = '<html><head><style>p{color:red}</style></head><body>\n  <p class="x">A &amp; B</p>\n</body></html>';
-    const { html } = applyRedlinesSync(source, [{ id: '1', find: 'B', replace: 'C' }]);
+    const source =
+      '<html><head><style>p{color:red}</style></head><body>\n  <p class="x">A &amp; B</p>\n</body></html>';
+    const { html } = applyRedlinesSync(source, [{ id: '1', find: 'A & B', replace: 'A & C' }]);
     expect(html.replace(del('1', 'B') + ins('1', 'C'), 'B')).toBe(source);
   });
 
@@ -77,13 +163,21 @@ describe('applyRedlinesSync', () => {
     ]);
   });
 
+  it('generates ids when they are left out', () => {
+    const { applied } = applyRedlinesSync('<p>one two</p>', [
+      { find: 'one', replace: '1' },
+      { find: 'two', replace: '2' },
+    ]);
+    expect(applied.map((a) => a.id)).toEqual(['rt1', 'rt2']);
+  });
+
   it('gives repeated text to the next free occurrence', () => {
     const { html } = applyRedlinesSync('<p>the Party, the Party</p>', [
-      { id: '1', find: 'the Party', replace: 'Seller' },
-      { id: '2', find: 'the Party', replace: 'Buyer' },
+      { id: '1', find: 'the Party', replace: 'the Seller' },
+      { id: '2', find: 'the Party', replace: 'the Buyer' },
     ]);
     expect(html).toBe(
-      `<p>${del('1', 'the Party')}${ins('1', 'Seller')}, ${del('2', 'the Party')}${ins('2', 'Buyer')}</p>`,
+      `<p>the ${del('1', 'Party')}${ins('1', 'Seller')}, the ${del('2', 'Party')}${ins('2', 'Buyer')}</p>`,
     );
   });
 
@@ -117,91 +211,7 @@ describe('applyRedlinesSync', () => {
     expect(html).toContain('data-redline-del="&quot;&gt;&lt;b&gt;"');
   });
 
-  it('refuses a splitter', () => {
-    expect(() =>
-      applyRedlinesSync('<p>x</p>', [], { splitReplacement: () => [] } as never),
-    ).toThrow(/async/);
-  });
-});
-
-describe('applyRedlines with splitReplacement', () => {
-  const source = '<p>The <i>Seller</i> shall</p><p>deliver goods</p>';
-  const edit = { id: 's', find: 'Seller shall deliver goods', replace: 'Vendor shall ship goods' };
-
-  it('uses the splitter output per segment', async () => {
-    const splitter = vi.fn((req: SplitRequest) => {
-      expect(req.segments.map((s) => s.text)).toEqual(['Seller shall', 'deliver goods']);
-      return ['<i>Vendor</i> shall', 'ship goods'];
-    });
-    const { html, applied } = await applyRedlines(source, [edit], { splitReplacement: splitter });
-    expect(splitter).toHaveBeenCalledOnce();
-    expect(applied[0].note).toBeUndefined();
-    expect(html).toBe(
-      `<p>The ${del('s', '<i>Seller</i> shall')}${ins('s', '<i>Vendor</i> shall')}</p>` +
-        `<p>${del('s', 'deliver goods')}${ins('s', 'ship goods')}</p>`,
-    );
-  });
-
-  it('keeps segments the splitter leaves out', async () => {
-    const { html } = await applyRedlines(source, [edit], {
-      splitReplacement: () => ['<i>Vendor</i> shall'],
-    });
-    expect(html).toContain('<p>deliver goods</p>');
-  });
-
-  it('skips the edit when the splitter changes nothing', async () => {
-    const { html, skipped } = await applyRedlines(source, [edit], { splitReplacement: () => [null, null] });
-    expect(html).toBe(source);
-    expect(skipped).toEqual([{ id: 's', reason: 'unchanged' }]);
-  });
-
-  it('falls back when the splitter adds new tags', async () => {
-    const { html, applied } = await applyRedlines(source, [edit], {
-      splitReplacement: () => ['<img src=x onerror=alert(1)>', 'ship goods'],
-    });
-    expect(applied[0].note).toBe('split-rejected');
-    expect(html).not.toContain('<img');
-    expect(html).toContain(ins('s', 'Vendor shall ship goods'));
-  });
-
-  it('falls back when the splitter throws', async () => {
-    const { applied, html } = await applyRedlines(source, [edit], {
-      splitReplacement: async () => {
-        throw new Error('model timeout');
-      },
-    });
-    expect(applied[0].note).toBe('split-failed');
-    expect(html).toContain(ins('s', 'Vendor shall ship goods'));
-  });
-
-  it('does not call the splitter for single segment matches', async () => {
-    const splitter = vi.fn(() => []);
-    await applyRedlines('<p>old text</p>', [{ id: '1', find: 'old', replace: 'new' }], {
-      splitReplacement: splitter,
-    });
-    expect(splitter).not.toHaveBeenCalled();
-  });
-
-  it('runs splitter calls in parallel', async () => {
-    let running = 0;
-    let peak = 0;
-    const doc = '<p>a</p><p>b</p><p>c</p><p>d</p>';
-    await applyRedlines(
-      doc,
-      [
-        { id: '1', find: 'a b', replace: 'x' },
-        { id: '2', find: 'c d', replace: 'y' },
-      ],
-      {
-        splitReplacement: async () => {
-          running++;
-          peak = Math.max(peak, running);
-          await new Promise((r) => setTimeout(r, 20));
-          running--;
-          return ['x', ''];
-        },
-      },
-    );
-    expect(peak).toBe(2);
+  it('refuses a model', () => {
+    expect(() => applyRedlinesSync('<p>x</p>', [], { model: () => ({}) } as never)).toThrow(/async/);
   });
 });
