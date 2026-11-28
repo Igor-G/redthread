@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The npm package now includes this changelog.
+- CI uses actions/checkout and actions/setup-node v7.
+
 ## 0.1.2
 
 - Releases are now published from GitHub Actions with npm provenance.
