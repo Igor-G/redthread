@@ -15,6 +15,40 @@ const MIN_WINDOW_SCORE = 0.5;
 /** How close the model's quote has to stay to the reviewer's quote. */
 export const MIN_ANCHOR_SIMILARITY = 0.4;
 
+/** The words of a document as numbers, so windows can be compared cheaply. */
+interface WordList {
+  ids: Int32Array;
+  starts: number[];
+  ends: number[];
+  dictionary: Map<string, number>;
+}
+
+// Built once per text map and shared by every quote looked up in it.
+const wordLists = new WeakMap<TextMap, WordList>();
+
+function wordList(map: TextMap): WordList {
+  let list = wordLists.get(map);
+  if (list) return list;
+  const dictionary = new Map<string, number>();
+  const ids: number[] = [];
+  const starts: number[] = [];
+  const ends: number[] = [];
+  for (const m of map.text.matchAll(WORD)) {
+    const at = m.index ?? 0;
+    let id = dictionary.get(m[0]);
+    if (id === undefined) {
+      id = dictionary.size;
+      dictionary.set(m[0], id);
+    }
+    ids.push(id);
+    starts.push(map.starts[at]);
+    ends.push(map.ends[at + m[0].length - 1]);
+  }
+  list = { ids: Int32Array.from(ids), starts, ends, dictionary };
+  wordLists.set(map, list);
+  return list;
+}
+
 /**
  * Finds the passages whose words overlap most with `find`, using a sliding
  * window over the document. Linear in the size of the document.
@@ -28,48 +62,56 @@ export function candidatePassages(
 ): Passage[] {
   const needle = normalizeText(find, norm).match(WORD) ?? [];
   if (needle.length < 2) return [];
-  const words = [...map.text.matchAll(WORD)].map((m) => ({
-    text: m[0],
-    start: map.starts[m.index ?? 0],
-    end: map.ends[(m.index ?? 0) + m[0].length - 1],
-  }));
-  if (!words.length) return [];
+  const { ids, starts, ends, dictionary } = wordList(map);
+  if (!ids.length) return [];
 
-  const need = new Map<string, number>();
-  for (const w of needle) need.set(w, (need.get(w) ?? 0) + 1);
-  const have = new Map<string, number>();
+  // Only words that occur in the quote matter. Give each one a small slot
+  // number; every other word maps to -1.
+  const slotOf = new Int32Array(dictionary.size).fill(-1);
+  const need: number[] = [];
+  for (const w of needle) {
+    const id = dictionary.get(w);
+    if (id === undefined) continue;
+    if (slotOf[id] === -1) {
+      slotOf[id] = need.length;
+      need.push(0);
+    }
+    need[slotOf[id]]++;
+  }
+  const have = new Int32Array(need.length);
+
+  const size = Math.min(needle.length, ids.length);
+  const windows = ids.length - size + 1;
+  const matchedAt = new Int32Array(windows);
   let matched = 0;
-  const add = (w: string) => {
-    const h = have.get(w) ?? 0;
-    if (h < (need.get(w) ?? 0)) matched++;
-    have.set(w, h + 1);
-  };
-  const remove = (w: string) => {
-    const h = (have.get(w) ?? 0) - 1;
-    have.set(w, h);
-    if (h < (need.get(w) ?? 0)) matched--;
-  };
-
-  const size = Math.min(needle.length, words.length);
-  const scores: Array<{ at: number; score: number }> = [];
-  for (let i = 0; i < words.length; i++) {
-    add(words[i].text);
-    if (i >= size) remove(words[i - size].text);
-    if (i >= size - 1) scores.push({ at: i - size + 1, score: matched / needle.length });
+  for (let i = 0; i < ids.length; i++) {
+    const added = slotOf[ids[i]];
+    if (added !== -1 && have[added]++ < need[added]) matched++;
+    if (i >= size) {
+      const removed = slotOf[ids[i - size]];
+      if (removed !== -1 && --have[removed] < need[removed]) matched--;
+    }
+    if (i >= size - 1) matchedAt[i - size + 1] = matched;
   }
 
-  scores.sort((x, y) => y.score - x.score || x.at - y.at);
+  // Take the best windows that don't overlap each other, earliest first on
+  // ties. A few linear passes, since only `limit` windows are needed.
   const picked: number[] = [];
-  for (const s of scores) {
-    if (s.score < MIN_WINDOW_SCORE || picked.length >= limit) break;
-    if (picked.some((p) => Math.abs(p - s.at) < size)) continue;
-    picked.push(s.at);
+  while (picked.length < limit) {
+    let best = -1;
+    for (let at = 0; at < windows; at++) {
+      if (best !== -1 && matchedAt[at] <= matchedAt[best]) continue;
+      if (picked.some((p) => Math.abs(p - at) < size)) continue;
+      best = at;
+    }
+    if (best === -1 || matchedAt[best] / needle.length < MIN_WINDOW_SCORE) break;
+    picked.push(best);
   }
 
   return picked.map((at) => {
-    const first = words[Math.max(0, at - CONTEXT_WORDS)];
-    const last = words[Math.min(words.length - 1, at + size - 1 + CONTEXT_WORDS)];
-    return { start: first.start, end: last.end, text: plainText(html.slice(first.start, last.end)) };
+    const first = Math.max(0, at - CONTEXT_WORDS);
+    const last = Math.min(ids.length - 1, at + size - 1 + CONTEXT_WORDS);
+    return { start: starts[first], end: ends[last], text: plainText(html.slice(starts[first], ends[last])) };
   });
 }
 

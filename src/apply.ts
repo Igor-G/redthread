@@ -401,37 +401,48 @@ export async function applyRedlines(
   const { model } = options;
   const ctx = createContext(html, options, Boolean(model));
   const { planned, missing, skipped } = locate(ctx, edits);
-  const runner = model ? createRunner(model, options) : null;
 
-  if (runner) {
-    const anchors = await Promise.all(
-      missing.map(async (m) => {
-        try {
-          return await anchorQuote(runner, html, ctx.map, ctx.index, ctx.norm, m.edit.find, m.edit.replace ?? '');
-        } catch (e) {
-          runner.fail('anchor', e, m.id);
-          return null;
-        }
-      }),
-    );
-    missing.forEach((m, k) => {
-      const found = anchors[k];
-      const result = found ? claim(ctx, found.matches) : 'not-found';
-      if (typeof result === 'string') {
-        skipped.push({ order: m.order, id: m.id, reason: result });
-        return;
-      }
-      planned.push({ ...result, order: m.order, id: m.id, edit: m.edit, anchored: true, fallback: false });
-    });
-  } else {
+  if (!model) {
     for (const m of missing) skipped.push({ order: m.order, id: m.id, reason: 'not-found' });
+    const { ops, active } = prepareOps(ctx, planned, skipped);
+    return finish(ctx, ops, active, skipped, []);
   }
 
-  const { ops, active } = prepareOps(ctx, planned, skipped);
-  if (runner) {
-    await Promise.all(
-      ops.map((op) => (op.kind === 'replace' ? placeWithModel(ctx, runner, op) : undefined)),
-    );
-  }
-  return finish(ctx, ops, active, skipped, runner?.failures ?? []);
+  const runner = createRunner(model, options);
+  const place = (ops: Op[]) =>
+    Promise.all(ops.map((op) => (op.kind === 'replace' ? placeWithModel(ctx, runner, op) : undefined)));
+
+  // Anchor calls are queued first, since edits located by them still need a
+  // place call afterwards.
+  const anchoring = Promise.all(
+    missing.map(async (m) => {
+      try {
+        return await anchorQuote(runner, html, ctx.map, ctx.index, ctx.norm, m.edit.find, m.edit.replace ?? '');
+      } catch (e) {
+        runner.fail('anchor', e, m.id);
+        return null;
+      }
+    }),
+  );
+
+  // Edits that matched exactly don't wait for the anchors. With a model, ranges
+  // are never expanded, so they can't collide with edits located later.
+  const direct = prepareOps(ctx, planned, skipped);
+  const placing = place(direct.ops);
+
+  const anchors = await anchoring;
+  const located: Planned[] = [];
+  missing.forEach((m, k) => {
+    const found = anchors[k];
+    const result = found ? claim(ctx, found.matches) : 'not-found';
+    if (typeof result === 'string') {
+      skipped.push({ order: m.order, id: m.id, reason: result });
+      return;
+    }
+    located.push({ ...result, order: m.order, id: m.id, edit: m.edit, anchored: true, fallback: false });
+  });
+  const later = prepareOps(ctx, located, skipped);
+  await Promise.all([placing, place(later.ops)]);
+
+  return finish(ctx, [...direct.ops, ...later.ops], [...direct.active, ...later.active], skipped, runner.failures);
 }

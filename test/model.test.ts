@@ -183,6 +183,37 @@ describe('place', () => {
     expect(errors[0].message).toMatch(/add up/);
   });
 
+  it('starts placing exact matches without waiting for the anchors', async () => {
+    const events: string[] = [];
+    const model = fakeModel({
+      anchor: async () => {
+        await new Promise((r) => setTimeout(r, 30));
+        events.push('anchor answered');
+        return { passage: -1, quote: '' };
+      },
+      place: () => {
+        events.push('place asked');
+        return {
+          pieces: [
+            { index: 0, html: 'The <b>Vendor</b> will' },
+            { index: 1, html: 'ship goods' },
+          ],
+        };
+      },
+    });
+    const { applied, skipped } = await applyRedlines(
+      `${doc}<p>Either party may terminate this Agreement with thirty days notice.</p>`,
+      [
+        { id: 'm', find: 'Either party can end the Agreement with thirty days notice.', replace: 'x' },
+        edit,
+      ],
+      { model, granularity: 'sentence' },
+    );
+    expect(events).toEqual(['place asked', 'anchor answered']);
+    expect(applied.map((a) => a.id)).toEqual(['s']);
+    expect(skipped).toEqual([{ id: 'm', reason: 'not-found' }]);
+  });
+
   it('is not called for changes inside one piece', async () => {
     const model = fakeModel({});
     await applyRedlines('<p>The Seller may terminate.</p>', [
@@ -213,5 +244,31 @@ describe('concurrency', () => {
     const { applied } = await applyRedlines(paragraphs.join(''), edits, { model, concurrency: 2 });
     expect(peak).toBe(2);
     expect(applied).toHaveLength(6);
+  });
+});
+
+describe('performance', () => {
+  const paragraphs = [
+    'The Seller shall deliver the Products to the Buyer at the place of delivery specified in the Order.',
+    'The Buyer shall pay the price within thirty days of the date of the invoice issued by the Seller.',
+    'Either Party may terminate this Agreement upon written notice to the other Party if the other Party breaches.',
+  ];
+  let html = '';
+  for (let i = 0; html.length < 1_000_000; i++) {
+    html += `<p><span class="s${i}">${paragraphs[i % 3]}</span></p>`;
+  }
+
+  it('looks up many misquotes in a 1 MB document quickly', async () => {
+    const edits = Array.from({ length: 30 }, (_, i) => ({
+      id: `m${i}`,
+      find: `The Buyer must pay the price in thirty days from the invoice date ${i}.`,
+      replace: 'x',
+    }));
+    const model = fakeModel({ anchor: () => ({ passage: -1, quote: '' }) });
+    const t = Date.now();
+    const { skipped } = await applyRedlines(html, edits, { model });
+    expect(Date.now() - t).toBeLessThan(1500);
+    expect(model).toHaveBeenCalledTimes(30);
+    expect(skipped).toHaveLength(30);
   });
 });
